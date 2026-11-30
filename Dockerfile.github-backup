@@ -1,0 +1,20 @@
+# GitHub Actions: servicio independiente; NO reemplazar Dockerfile de Laravel/Render.
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl python3 python3-venv mysql-client-8.0 tar \
+    && rm -rf /var/lib/apt/lists/*
+# Official MongoDB Database Tools used by the pre-existing Control 3 container.
+RUN curl --fail --silent --show-error --location --retry 3 \
+    'https://fastdl.mongodb.org/tools/db/mongodb-database-tools-ubuntu2404-x86_64-100.20.1.tgz' \
+    -o /tmp/mongotools.tgz \
+    && mkdir -p /tmp/mongotools \
+    && tar -xzf /tmp/mongotools.tgz -C /tmp/mongotools \
+    && install "$(find /tmp/mongotools -name mongodump -type f | head -n 1)" /usr/local/bin/mongodump \
+    && rm -rf /tmp/mongotools /tmp/mongotools.tgz
+WORKDIR /opt/hotelh9
+RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir 'cryptography>=43,<48'
+COPY backup/backup_to_r2.py backup/backup_to_artifact.py ./
+RUN useradd --create-home --uid 10001 hotelbackup
+USER hotelbackup
+ENTRYPOINT ["/opt/venv/bin/python", "/opt/hotelh9/backup_to_artifact.py"]

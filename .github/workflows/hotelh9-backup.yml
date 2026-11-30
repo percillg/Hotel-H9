@@ -1,0 +1,81 @@
+name: HotelH9 - respaldo diario 7 dias
+
+on:
+  schedule:
+    # 06:27 Chile continental (UTC-3, verano). Nov 30 - Dic 6, 2026.
+    - cron: '27 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hotelh9-backup-externo
+  cancel-in-progress: false
+
+jobs:
+  respaldo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Ventana de 7 dias (solo ejecuciones automaticas)
+        id: ventana
+        env:
+          EVENTO: ${{ github.event_name }}
+        run: |
+          if [ "$EVENTO" = "workflow_dispatch" ]; then
+            echo "ejecutar=si" >> "$GITHUB_OUTPUT"
+          elif [ "$(date -u +%Y%m%d)" -ge 20261207 ]; then
+            echo "ejecutar=no" >> "$GITHUB_OUTPUT"
+            echo "Fuera de ventana, no hacer respaldo. Deshabilitar schedule tras una semana."
+          elif [ "$(date -u +%Y%m%d)" -lt 20261130 ]; then
+            echo "ejecutar=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "ejecutar=si" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Descargar el codigo (rama predeterminada)
+        if: steps.ventana.outputs.ejecutar == 'si'
+        uses: actions/checkout@v4
+
+      - name: Construir contenedor de respaldo aislado
+        if: steps.ventana.outputs.ejecutar == 'si'
+        run: docker build --pull -f Dockerfile.github-backup -t hotelh9-backup-gh .
+
+      - name: Exportar, cifrar y verificar paquete
+        if: steps.ventana.outputs.ejecutar == 'si'
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+          DB_DATABASE: ${{ secrets.DB_DATABASE }}
+          DB_USERNAME: ${{ secrets.DB_USERNAME }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          MONGODB_DATABASE: ${{ secrets.MONGODB_DATABASE }}
+          BACKUP_ENCRYPTION_KEY_B64: ${{ secrets.BACKUP_ENCRYPTION_KEY_B64 }}
+          MYSQL_SSL_CA_B64: ${{ secrets.MYSQL_SSL_CA_B64 }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/hotelh9_artifact"
+          chmod 700 "$GITHUB_WORKSPACE/hotelh9_artifact"
+          docker run --rm --network bridge \
+            --user "$(id -u):$(id -g)" \
+            -e DB_HOST -e DB_PORT -e DB_DATABASE -e DB_USERNAME -e DB_PASSWORD \
+            -e MONGODB_URI -e MONGODB_DATABASE \
+            -e BACKUP_ENCRYPTION_KEY_B64 -e MYSQL_SSL_CA_B64 \
+            -v "$GITHUB_WORKSPACE/hotelh9_artifact:/out" \
+            hotelh9-backup-gh --output-dir /out
+          test "$(find hotelh9_artifact -name '*.h9enc' -type f | wc -l)" -eq 1
+
+      - name: Guardar artefacto cifrado durante 14 dias
+        if: steps.ventana.outputs.ejecutar == 'si' && success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotelh9-cifrado-${{ github.run_id }}
+          path: hotelh9_artifact/*.h9enc
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Eliminar archivo de salida del runner
+        if: always()
+        run: rm -rf hotelh9_artifact
